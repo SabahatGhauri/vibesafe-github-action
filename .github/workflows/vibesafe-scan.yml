@@ -1,0 +1,165 @@
+name: VibeSafe Security Scan
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  pull-requests: write
+  contents: read
+
+jobs:
+  vibesafe:
+    name: VibeSafe Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan changed files with VibeSafe
+        id: scan
+        env:
+          VIBESAFE_API_KEY: ${{ secrets.VIBESAFE_API_KEY }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            FILES=$(git diff --name-only origin/${{ github.base_ref }}...HEAD \
+              | grep -E '\.(js|jsx|ts|tsx|py|java|cs)$' || true)
+          else
+            FILES=$(git diff --name-only HEAD~1 HEAD \
+              | grep -E '\.(js|jsx|ts|tsx|py|java|cs)$' || true)
+          fi
+
+          if [ -z "$FILES" ]; then
+            echo "No scannable files changed."
+            echo "skipped=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          CRITICAL_COUNT=0
+          WARNING_COUNT=0
+          TABLE_ROWS=""
+          ISSUES_DETAIL=""
+
+          for FILE in $FILES; do
+            if [ ! -f "$FILE" ]; then continue; fi
+
+            CODE=$(cat "$FILE" | head -c 50000)
+            EXT="${FILE##*.}"
+            case "$EXT" in
+              js|jsx) LANG="JavaScript" ;;
+              ts|tsx) LANG="TypeScript" ;;
+              py)     LANG="Python" ;;
+              java)   LANG="Java" ;;
+              cs)     LANG=".NET / C#" ;;
+              *)      LANG="code" ;;
+            esac
+
+            RESPONSE=$(curl -s -X POST https://vibesafe-api.vercel.app/api/scan \
+              -H "Content-Type: application/json" \
+              -H "Authorization: Bearer $VIBESAFE_API_KEY" \
+              -d "$(jq -n --arg code "$CODE" --arg lang "$LANG" \
+                '{code: $code, language: $lang}')")
+
+            SCORE=$(echo "$RESPONSE"    | jq -r '.score // "N/A"')
+            CRITICALS=$(echo "$RESPONSE" | jq '[.issues[]? | select(.severity=="critical")] | length')
+            WARNINGS=$(echo "$RESPONSE"  | jq '[.issues[]? | select(.severity=="warning")]  | length')
+
+            CRITICAL_COUNT=$((CRITICAL_COUNT + CRITICALS))
+            WARNING_COUNT=$((WARNING_COUNT + WARNINGS))
+
+            if   [ "$SCORE" = "N/A" ]; then BADGE="⚪"
+            elif [ "$SCORE" -ge 75 ];  then BADGE="🟢"
+            elif [ "$SCORE" -ge 50 ];  then BADGE="🟡"
+            else BADGE="🔴"; fi
+
+            TABLE_ROWS="${TABLE_ROWS}| \`$FILE\` | $BADGE $SCORE/100 | $CRITICALS | $WARNINGS |\n"
+
+            if [ "$CRITICALS" -gt 0 ]; then
+              ISSUES_DETAIL="${ISSUES_DETAIL}\n**\`$FILE\`**\n"
+              while IFS= read -r ISSUE; do
+                ISSUES_DETAIL="${ISSUES_DETAIL}> ⛔ ${ISSUE}\n"
+              done < <(echo "$RESPONSE" | jq -r '.issues[]? | select(.severity=="critical") | "[\(.line)] \(.title) — \(.description)"')
+            fi
+          done
+
+          # Write outputs
+          echo "critical_count=$CRITICAL_COUNT" >> $GITHUB_OUTPUT
+          echo "warning_count=$WARNING_COUNT"   >> $GITHUB_OUTPUT
+
+          # Write PR comment body to file (avoids shell escaping issues)
+          if [ "$CRITICAL_COUNT" -gt 0 ]; then
+            STATUS_LINE="## ❌ VibeSafe scan failed — $CRITICAL_COUNT critical issue(s) found"
+          else
+            STATUS_LINE="## ✅ VibeSafe scan passed"
+          fi
+
+          cat > /tmp/pr_comment.md << COMMENT
+          ${STATUS_LINE}
+
+          | File | Score | Critical | Warnings |
+          |------|-------|----------|----------|
+          $(printf "$TABLE_ROWS")
+
+          $(if [ -n "$ISSUES_DETAIL" ]; then
+            echo "### Critical issues to fix"
+            printf "$ISSUES_DETAIL"
+          fi)
+
+          $(if [ "$CRITICAL_COUNT" -gt 0 ]; then
+            echo "> Fix these issues before merging. Visit [vibesafe.info](https://vibesafe.info) for plain-English explanations and one-click fixes."
+          fi)
+
+          ---
+          *Scanned by [VibeSafe](https://vibesafe.info) · 🛡️ Security for vibe coders*
+          COMMENT
+
+      - name: Post PR comment
+        if: github.event_name == 'pull_request' && steps.scan.outputs.skipped != 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('/tmp/pr_comment.md', 'utf8');
+
+            // Find and update existing VibeSafe comment if present, else create new
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const existing = comments.find(c =>
+              c.user.login === 'github-actions[bot]' &&
+              c.body.includes('VibeSafe')
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Fail if critical issues found
+        if: steps.scan.outputs.skipped != 'true' && steps.scan.outputs.critical_count != '0'
+        run: |
+          echo "❌ VibeSafe found ${{ steps.scan.outputs.critical_count }} critical issue(s). Fix before merging."
+          exit 1
+
+      - name: Pass
+        if: steps.scan.outputs.skipped != 'true' && steps.scan.outputs.critical_count == '0'
+        run: echo "✅ VibeSafe scan passed — no critical issues found."
