@@ -1,5 +1,15 @@
 # VibeSafe GitHub Action
 
+> **Legacy workflow example:** For new installations, use [vibesafe-action](https://github.com/SabahatGhauri/vibesafe-action), the canonical reusable Action. This repository remains available for existing users.
+
+## Migrate to the reusable Action
+
+Keep your existing `VIBESAFE_API_KEY` repository secret. Replace the old workflow's scanning steps with the [current quick-start workflow](https://github.com/SabahatGhauri/vibesafe-action#quick-start), then remove the duplicate old workflow so each change is scanned once. The reusable Action reports incomplete scans and fails them by default.
+
+To prevent merging on failure, configure your branch rules to require the scan check; a failing job alone does not enforce a merge block.
+
+---
+
 Automatically scan your code for security vulnerabilities on every push and pull request — and post results directly as a PR comment.
 
 ![VibeSafe](https://img.shields.io/badge/VibeSafe-Security%20Scanner-00D4FF?style=flat-square)
@@ -8,7 +18,7 @@ Automatically scan your code for security vulnerabilities on every push and pull
 
 - Scans every changed file on push or PR
 - Posts a formatted comment on PRs with a score, issue table, and critical issues listed
-- **Blocks the merge** if any critical issues are found
+- **Fails the check** if critical issues are found; branch rules must require the check to block merging
 - Updates the same comment on each new push (no spam)
 - Scores each file 🟢 🟡 🔴
 
@@ -58,7 +68,7 @@ That's it. Push any code change and VibeSafe will scan it automatically.
 
 ## Get your API key
 
-Sign up at [vibesafe.info](https://vibesafe.info) — free tier includes 3 scans/month. Pro gives unlimited scans.
+Sign up at [vibesafe.info](https://vibesafe.info) — see the website for current plans and scan allowances.
 
 ## Links
 
